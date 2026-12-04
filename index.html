@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Formulario</title>
+<style>
+  :root { font-family: system-ui, sans-serif; color: #111827; background: #dec0f1; }
+  body { margin: 0; padding: 2rem 1rem; }
+  .card { max-width: 600px; margin: 0 auto; background: #fff; border-radius: 12px;
+          box-shadow: 0 4px 12px rgba(0,0,0,.15); padding: 1.5rem 2rem; }
+  h1 { font-size: 1.3rem; margin-top: 0; }
+  .intro { font-size: 1.05rem; color: #000; margin: .5rem 0 0; line-height: 1.5; }
+  h2 { font-size: 1rem; margin: 1.5rem 0 .3rem; color: #3a015c; }
+  label { display: block; font-weight: 600; margin: .9rem 0 .25rem; font-size: .9rem; }
+  input[type=text], input[type=email], textarea, select {
+    width: 100%; box-sizing: border-box; padding: .55rem .7rem;
+    border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; }
+  input:focus, textarea:focus { outline: 2px solid #190028; border-color: #190028; }
+  .ficheros { margin-top: .5rem; }
+  #detalle { font-size: .82rem; color: #475569; margin-top: .6rem; }
+  #detalle table { border-collapse: collapse; width: 100%; }
+  #detalle td, #detalle th { border-bottom: 1px solid #e2e8f0; padding: .25rem .4rem;
+                             text-align: left; vertical-align: top; }
+  .ok { color: #16a34a; } .mal { color: #dc2626; font-weight: 600; }
+  button { margin-top: 1.5rem; background: #190028; color: #fff; border: 0;
+           padding: .7rem 1.4rem; border-radius: 8px; font: inherit; font-weight: 600;
+           cursor: pointer; }
+  button:hover { filter: brightness(1.25); }
+  #msg { margin-top: 1rem; font-size: .9rem; color: #16a34a; }
+  #msg.error { color: #dc2626; }
+  small { color: #475569; display: block; margin-top: .8rem; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Formulario historiaDistros</h1>
+  <p class="intro">Sube tus ficheros, rellena los datos que faltan y descarga el paquete.
+
+   Los metadatos técnicos se calculan solos.</p>
+
+  <form id="form">
+    <h2>1. Ficheros</h2>
+    <label for="ficheros">Ficheros a preservar (pdf, odt, html, txt, png…)</label>
+    <input type="file" id="ficheros" class="ficheros" multiple />
+    <div id="detalle"></div>
+
+    <h2>2. Descripción de los ficheros</h2>
+    <label for="descripcion">Descripción y contexto *</label>
+    <textarea id="descripcion" rows="3" required
+      placeholder="Describe lo máximo que puedas los ficheros."></textarea>
+
+    <label for="autor">Autor o productor *</label>
+    <input type="text" id="autor" required placeholder="Persona o entidad" />
+
+    <label for="idioma">Idioma *</label>
+    <select id="idioma">
+      <option>ES</option><option>ENG</option><option>FR</option><option>DE</option><option>Otro</option>
+    </select>
+
+    <label for="licencia">Licencia *</label>
+    <select id="licencia">
+      <option>CC BY 4.0</option><option>CC BY-SA 4.0</option><option>CC0 / Dominio público</option>
+      <option>GPL</option><option>MIT</option><option>Otra libre</option>
+    </select>
+
+    <label for="identificador">Identificador persistente (opcional)</label>
+    <input type="text" id="identificador" placeholder="Handle, DOI, ARK, URI o UUID" />
+
+    <h2>3. Origen del depósito</h2>
+    <label for="origen">¿De dónde sale y por qué es importante preservarlo? *</label>
+    <textarea id="origen" rows="3" required></textarea>
+
+    <label for="email">Email de contacto *</label>
+    <input type="email" id="email" required placeholder="tu@email.com" />
+
+    <button type="submit">Generar paquete ZIP</button>
+    <div id="msg"></div>
+  </form>
+</div>
+
+<script>
+"use strict";
+/* ================= escritor ZIP (STORE, sin dependencias) ================= */
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function crearZip(entradas) {
+  const enc = new TextEncoder();
+  const locales = [], centrales = [];
+  let offset = 0;
+  for (const e of entradas) {
+    const nombre = enc.encode(e.nombre);
+    const crc = crc32(e.datos);
+    const tam = e.datos.length;
+    const local = new Uint8Array(30 + nombre.length);
+    const dv = new DataView(local.buffer);
+    dv.setUint32(0, 0x04034b50, true);
+    dv.setUint16(4, 20, true);
+    dv.setUint16(6, 0x0800, true);
+    dv.setUint16(8, 0, true);
+    dv.setUint32(14, crc, true);
+    dv.setUint32(18, tam, true);
+    dv.setUint32(22, tam, true);
+    dv.setUint16(26, nombre.length, true);
+    local.set(nombre, 30);
+    locales.push(local, e.datos);
+    const central = new Uint8Array(46 + nombre.length);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, tam, true); cv.setUint32(24, tam, true);
+    cv.setUint16(28, nombre.length, true);
+    cv.setUint32(42, offset, true);
+    central.set(nombre, 46);
+    centrales.push(central);
+    offset += local.length + tam;
+  }
+  const tamCentral = centrales.reduce((s, c) => s + c.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entradas.length, true);
+  ev.setUint16(10, entradas.length, true);
+  ev.setUint32(12, tamCentral, true);
+  ev.setUint32(16, offset, true);
+  return new Blob([...locales, ...centrales, eocd], { type: "application/zip" });
+}
+/* ================= utilidades ================= */
+const FORMATOS_ENI = new Set(["txt","rtf","html","htm","xhtml","xml","odt","docx",
+  "pdf","csv","ods","xlsx","odp","pptx","png","jpg","jpeg","gif","tif","tiff","jp2",
+  "svg","wav","mp3","ogg","aac","mpg","mpeg","mp4","avi","ogv","zip","gz","tar","tgz",
+  "xsd","json","rdf","owl","p7m","p7s","cer","crt","p12","pfx","pem","eml","ics",
+  "ldif","gml","kml","kmz","sql","dbf"]);
+function extension(nombre) {
+  const m = nombre.toLowerCase().match(/\.([a-z0-9]+)$/);
+  return m ? m[1] : "";
+}
+function nombreSeguro(nombre) {
+  return nombre.split(/[\\/]/).pop().replace(/\.\./g, "")
+              .replace(/[^\w.\- áéíóúñÁÉÍÓÚÑ]/g, "_");
+}
+async function sha256(bytes) {
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+function fechaISO(ms) {
+  const d = new Date(ms);
+  return d.toISOString().slice(0, 10); // AAAA-MM-DD
+}
+/* ================= interfaz ================= */
+const input = document.getElementById("ficheros");
+const detalle = document.getElementById("detalle");
+const msg = document.getElementById("msg");
+const MAX_TOTAL = 200 * 1024 * 1024;
+
+input.addEventListener("change", () => {
+  let html = "<table><tr><th>Archivo</th><th>Formato</th><th>Tamaño</th><th>Fecha</th></tr>";
+  let avisos = 0;
+  for (const f of input.files) {
+    const ext = extension(f.name);
+    const ok = FORMATOS_ENI.has(ext);
+    if (!ok) avisos++;
+    html += `<tr><td>${f.name.replace(/</g, "&lt;")}</td>`
+          + `<td class="${ok ? "ok" : "mal"}">${ext || "?"}${ok ? " (ENI)" : " ⚠ no ENI"}</td>`
+          + `<td>${f.size.toLocaleString("es-ES")} bytes</td>`
+          + `<td>${fechaISO(f.lastModified)}</td></tr>`;
+  }
+  detalle.innerHTML = html + "</table>"
+    + (avisos ? `<p class="mal">⚠️ ${avisos} fichero(s) con formato fuera de la lista ENI. Se incluirán, pero el equipo de preservación deberá migrarlos.</p>` : "");
+});
+
+document.getElementById("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  msg.className = "";
+  msg.textContent = "Calculando huellas y generando el paquete…";
+  try {
+    if (!input.files.length) throw new Error("Selecciona al menos un fichero.");
+    const total = [...input.files].reduce((s, f) => s + f.size, 0);
+    if (total > MAX_TOTAL) throw new Error("Los ficheros superan 200 MB en total.");
+
+    const val = id => document.getElementById(id).value.trim();
+    const descripcion = val("descripcion"), autor = val("autor"),
+          idioma = val("idioma"), licencia = val("licencia"),
+          identificador = val("identificador") || "(sin identificar)",
+          origen = val("origen"), email = val("email");
+
+    const enc = new TextEncoder();
+    const entradas = [];
+    let listaNombres = "";
+
+    for (const f of input.files) {
+      const nombre = nombreSeguro(f.name);
+      const datos = new Uint8Array(await f.arrayBuffer());
+      const huella = await sha256(datos);
+      const base = nombre.replace(/\.[^.]+$/, "");
+      const mtd =
+`# Metadatos de preservación
+-Nombre del archivo: ${nombre}
+-Descripción: ${descripcion}
+-Idioma: ${idioma}
+-Autor o productor: ${autor}
+-Formato: ${extension(nombre)} (ENI)
+-Tamaño: ${datos.length} bytes
+-Huella digital (SHA-256): ${huella}
+-Fecha: ${fechaISO(f.lastModified)}
+-Licencia: ${licencia}
+-Identificador persistente: ${identificador}
+`;
+      entradas.push({ nombre, datos });
+      entradas.push({ nombre: base + ".mtd", datos: enc.encode(mtd) });
+      listaNombres += `- ${nombre} (${datos.length} bytes)\n`;
+    }
+
+    const resumen =
+`Depósito Preservación FLOSS - ${new Date().toISOString().slice(0, 10)}
+Contacto: ${email}
+Autor o productor: ${autor}
+Idioma: ${idioma}
+Licencia: ${licencia}
+Identificador persistente: ${identificador}
+
+Origen e importancia:
+${origen}
+
+Ficheros incluidos:
+${listaNombres}
+`;
+    entradas.push({ nombre: "00_resumen_deposito.txt", datos: enc.encode(resumen) });
+
+    const zip = crearZip(entradas);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(zip);
+    a.download = "deposito_preservacion_" + Date.now() + ".zip";
+    a.click();
+    URL.revokeObjectURL(a.href);
+
+    msg.innerHTML =
+      `✅ Paquete generado con ${input.files.length} fichero(s) y sus .mtd. ` +
+      `<br>Ahora súbelo al repositorio y avisa por correo: ` +
+      `<a id="mailto" href="mailto:PreservacionFLOSS@gmail.com?subject=${encodeURIComponent("Depósito de preservación - " + autor)}&body=${encodeURIComponent(resumen)}">abrir borrador del email</a>`;
+  } catch (e) {
+    msg.className = "error";
+    msg.textContent = "❌ Error: " + e.message;
+  }
+});
+</script>
+</body>
+</html>
